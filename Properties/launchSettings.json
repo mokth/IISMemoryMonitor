@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "IisMemoryMonitor": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "applicationUrl": "https://localhost:59812;http://localhost:59813"
+    }
+  }
+}

@@ -1,0 +1,326 @@
+@page "/"
+@using IisMemoryMonitor.Services
+@using IisMemoryMonitor.Models
+@using Microsoft.Extensions.Options
+@inject IisMonitorService Monitor
+@inject IAlertNotificationService AlertNotifier
+@inject IOptions<MonitoringOptions> Options
+@implements IDisposable
+
+<PageTitle>IIS Memory Monitor</PageTitle>
+
+<div class="container-fluid px-2 px-md-3">
+    <div class="row mb-3 mb-md-4">
+        <div class="col-12 col-md-6 mb-2 mb-md-0">
+            <h2>IIS Process Monitor</h2>
+        </div>
+        <div class="col-12 col-md-6 text-md-end">
+            <small class="text-muted d-block">
+                <i class="bi bi-clock"></i> Last refresh: @lastRefreshTime.ToString("HH:mm:ss")
+            </small>
+            @if (!string.IsNullOrEmpty(errorMessage))
+            {
+                <small class="text-danger d-block">
+                    <i class="bi bi-exclamation-triangle"></i> @errorMessage
+                </small>
+            }
+            @if (!string.IsNullOrEmpty(successMessage))
+            {
+                <small class="text-success d-block">
+                    <i class="bi bi-check-circle"></i> @successMessage
+                </small>
+            }
+        </div>
+    </div>
+
+    <div class="row mb-3">
+        <div class="col-12">
+            <button class="btn btn-primary w-100 w-md-auto" @onclick="LoadData" disabled="@isLoading">
+                <i class="bi bi-arrow-clockwise"></i> 
+                @if (isLoading)
+                {
+                    <span>Loading...</span>
+                }
+                else
+                {
+                    <span>Refresh Now</span>
+                }
+            </button>
+            <small class="d-block d-md-inline ms-md-3 mt-2 mt-md-0 text-muted">
+                Auto-refresh every @Options.Value.RefreshIntervalSeconds seconds
+            </small>
+        </div>
+    </div>
+
+    @if (processes.Any(p => p.HasAlerts))
+    {
+        <div class="alert alert-warning mb-3">
+            <h5 class="alert-heading mb-2">
+                <i class="bi bi-exclamation-triangle-fill"></i> Active Alerts
+            </h5>
+            <ul class="mb-0 small">
+                @foreach (var proc in processes.Where(p => p.HasAlerts))
+                {
+                    <li class="mb-1">
+                        <strong>@(string.IsNullOrEmpty(proc.AppPoolName) ? "Unknown" : proc.AppPoolName)</strong> 
+                        <span class="text-muted">(PID @proc.ProcessId)</span>:
+                        <div class="ms-3">
+                            @foreach (var alert in proc.Alerts)
+                            {
+                                <span class="badge bg-@(alert.Severity == "Critical" ? "danger" : "warning") me-1">
+                                    @alert.Message
+                                </span>
+                            }
+                        </div>
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+
+    @if (!processes.Any())
+    {
+        <div class="alert alert-info text-center">
+            <i class="bi bi-info-circle"></i> No IIS worker processes (w3wp.exe) found
+        </div>
+    }
+
+    <!-- Mobile Card View -->
+    <div class="mobile-only">
+        @foreach (var p in processes)
+        {
+            <div class="card process-card @(p.HasAlerts ? "has-alert" : "") mb-3 shadow-sm">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start mb-3">
+                        <div>
+                            <h5 class="card-title mb-1">
+                                @if (!string.IsNullOrEmpty(p.AppPoolName))
+                                {
+                                    <span>@p.AppPoolName</span>
+                                }
+                                else
+                                {
+                                    <span class="text-muted">Unknown Pool</span>
+                                }
+                            </h5>
+                            <small class="text-muted">
+                                PID @p.ProcessId
+                                @if (!string.IsNullOrEmpty(p.SiteName))
+                                {
+                                    <span> • @p.SiteName</span>
+                                }
+                            </small>
+                        </div>
+                        @if (p.HasAlerts)
+                        {
+                            <span class="badge bg-warning text-dark">@p.Alerts.Count Alert@(p.Alerts.Count > 1 ? "s" : "")</span>
+                        }
+                        else
+                        {
+                            <span class="badge bg-success">OK</span>
+                        }
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-6">
+                            <div class="metric-label">Working Set</div>
+                            <div class="metric-value">@p.WorkingSetMb.ToString("N0") MB</div>
+                        </div>
+                        <div class="col-6">
+                            <div class="metric-label">Private Mem</div>
+                            <div class="metric-value">@p.PrivateMemoryMb.ToString("N0") MB</div>
+                        </div>
+                        <div class="col-6">
+                            <div class="metric-label">CPU Time</div>
+                            <div class="metric-value">@FormatTimeSpan(p.CpuTime)</div>
+                        </div>
+                        <div class="col-6">
+                            <div class="metric-label">Uptime</div>
+                            <div class="metric-value">@FormatTimeSpan(p.Uptime)</div>
+                        </div>
+                        <div class="col-4">
+                            <div class="metric-label">Handles</div>
+                            <div class="metric-value">@p.HandleCount.ToString("N0")</div>
+                        </div>
+                        <div class="col-4">
+                            <div class="metric-label">Threads</div>
+                            <div class="metric-value">@p.Threads</div>
+                        </div>
+                        <div class="col-4">
+                            <div class="metric-label">Status</div>
+                            <div class="metric-value">
+                                <i class="bi bi-circle-fill text-@(p.HasAlerts ? "warning" : "success")"></i>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button class="btn btn-outline-danger btn-sm w-100 btn-recycle" 
+                            @onclick="() => ConfirmRecycle(p.ProcessId, p.AppPoolName)"
+                            disabled="@isLoading">
+                        <i class="bi bi-arrow-clockwise"></i> Recycle App Pool
+                    </button>
+                </div>
+            </div>
+        }
+    </div>
+
+    <!-- Desktop Table View -->
+    <div class="desktop-only table-responsive">
+        <table class="table table-bordered table-striped table-hover">
+            <thead class="table-dark">
+                <tr>
+                    <th>PID</th>
+                    <th>App Pool</th>
+                    <th>Site</th>
+                    <th>Working Set (MB)</th>
+                    <th>Private Memory (MB)</th>
+                    <th>CPU Time</th>
+                    <th>Handles</th>
+                    <th>Threads</th>
+                    <th>Uptime</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var p in processes)
+                {
+                    <tr class="@(p.HasAlerts ? "table-warning" : "")">
+                        <td>@p.ProcessId</td>
+                        <td>@p.AppPoolName</td>
+                        <td>@p.SiteName</td>
+                        <td>@p.WorkingSetMb.ToString("N2")</td>
+                        <td>@p.PrivateMemoryMb.ToString("N2")</td>
+                        <td>@FormatTimeSpan(p.CpuTime)</td>
+                        <td>@p.HandleCount.ToString("N0")</td>
+                        <td>@p.Threads</td>
+                        <td>@FormatTimeSpan(p.Uptime)</td>
+                        <td>
+                            @if (p.HasAlerts)
+                            {
+                                <span class="badge bg-warning text-dark" title="@string.Join(", ", p.Alerts.Select(a => a.Message))">
+                                    @p.Alerts.Count Alert@(p.Alerts.Count > 1 ? "s" : "")
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="badge bg-success">OK</span>
+                            }
+                        </td>
+                        <td>
+                            <button class="btn btn-outline-danger btn-sm btn-recycle" 
+                                    @onclick="() => ConfirmRecycle(p.ProcessId, p.AppPoolName)"
+                                    disabled="@isLoading"
+                                    title="Recycle app pool for this process">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private List<ProcessInfo> processes = new();
+    private DateTime lastRefreshTime = DateTime.Now;
+    private string errorMessage = "";
+    private string successMessage = "";
+    private bool isLoading = false;
+    private Timer? refreshTimer;
+
+    protected override void OnInitialized()
+    {
+        LoadData();
+
+        var intervalMs = Options.Value.RefreshIntervalSeconds * 1000;
+        refreshTimer = new Timer(async _ => await RefreshData(), null, intervalMs, intervalMs);
+    }
+
+    private void LoadData()
+    {
+        try
+        {
+            isLoading = true;
+            errorMessage = "";
+            successMessage = "";
+            processes = Monitor.GetProcesses();
+            AlertNotifier.NotifyAlerts(processes);
+            lastRefreshTime = DateTime.Now;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task RefreshData()
+    {
+        LoadData();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ConfirmRecycle(int processId, string appPoolName)
+    {
+        if (isLoading)
+            return;
+
+        // Simple confirmation via JavaScript interop would be better, but for now we'll proceed
+        await RecycleProcess(processId, appPoolName);
+    }
+
+    private async Task RecycleProcess(int processId, string appPoolName)
+    {
+        try
+        {
+            isLoading = true;
+            errorMessage = "";
+            successMessage = "";
+
+            var (success, message) = Monitor.RecycleAppPoolForProcess(processId);
+
+            if (success)
+            {
+                successMessage = message;
+                // Wait a moment for IIS to recycle, then refresh
+                await Task.Delay(2000);
+                LoadData();
+            }
+            else
+            {
+                errorMessage = message;
+            }
+
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Recycle failed: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private string FormatTimeSpan(TimeSpan ts)
+    {
+        if (ts.TotalDays >= 1)
+            return $"{(int)ts.TotalDays}d {ts.Hours}h";
+        if (ts.TotalHours >= 1)
+            return $"{(int)ts.TotalHours}h {ts.Minutes}m";
+        return $"{(int)ts.TotalMinutes}m {ts.Seconds}s";
+    }
+
+    public void Dispose()
+    {
+        refreshTimer?.Dispose();
+    }
+}
+
